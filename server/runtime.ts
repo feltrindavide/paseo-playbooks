@@ -7156,7 +7156,7 @@ export class Runtime {
     let outOfTokens = false;
     const providerTurn = turnEnd === "completed" || turnEnd === "failed" || turnEnd === "canceled";
     const page = !safetyDiagnostic && (providerTurn || !found.attempt.report)
-      ? await this.api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 30 }).catch(() => null)
+      ? (await this.api().agents.ref(agentId).timeline?.refetch({ direction: "tail", limit: 30 }).catch(() => null)) ?? null
       : null;
     const safetyStop = safetyDiagnostic || (providerTurn && page !== null && hasProviderSafetyStop(page.entries as never));
     if (!found.attempt.report && !safetyStop) {
@@ -7419,7 +7419,7 @@ export class Runtime {
     }
     const managedRuns = this.runsOfManager(agentId).filter((run) => isActive(run) && !run.archivedAt);
     if (managedRuns.length > 0) {
-      const page = safetyDiagnostic ? null : await this.api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 30 }).catch(() => null);
+      const page = safetyDiagnostic ? null : (await this.api().agents.ref(agentId).timeline?.refetch({ direction: "tail", limit: 30 }).catch(() => null)) ?? null;
       if (safetyDiagnostic || (page && hasProviderSafetyStop(page.entries as never))) {
         for (const managed of managedRuns) {
           await this.store.mutate(managed.id, (run) => {
