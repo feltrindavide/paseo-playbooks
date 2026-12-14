@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { scriptLaunch, stopScriptProcess } from "./script-launch";
+import { scriptLaunch } from "./script-launch";
 import { runInWorkspace, workspaceScriptFile } from "./workspace-exec";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import path from "node:path";
@@ -5033,7 +5033,7 @@ export class Runtime {
     this.wakers.delete(attemptId);
     if (!slot) return;
     if (slot.next) clearTimeout(slot.next);
-    if (slot.child) stopScriptProcess(slot.child);
+    slot.child?.kill("SIGTERM");
   }
 
   // ---------------------------------------------------------------- admission (queue.admit)
