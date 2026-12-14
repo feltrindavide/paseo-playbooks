@@ -434,12 +434,17 @@ describe("start_playbook right after another start with the same inputs", () => 
   });
 
   it("allow_duplicate: true starts a second run", async () => {
-    const { call, newWorkspaces } = await setup();
+    const { call, newWorkspaces, runtime } = await setup();
     const first = await call("project_manager", "ws-hidden", { playbook: "iso", inputs: { n: "7" } });
     const second = await call("project_manager", "ws-hidden", { playbook: "iso", inputs: { n: "7" }, allow_duplicate: true });
     expect(second.structuredContent?.reused).toBe(false);
     expect(second.structuredContent?.runId).not.toBe(first.structuredContent?.runId);
     await vi.waitFor(() => expect(newWorkspaces).toHaveLength(2));
+    // Workspace creation is acknowledged before the saved manager-started receipt.
+    for (const result of [first, second]) {
+      const launch = await runtime.pendingLaunch(result.structuredContent!.runId!);
+      expect(await runtime.waitForLaunch(launch!, 5_000)).toMatchObject({ status: "manager-started" });
+    }
   });
 
   it("creates the run workspace from its configured origin branch while on a feature branch", async () => {
