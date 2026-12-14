@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { GLOBAL_REPO, isGlobalPlaybook } from "../shared/repos";
 import type { Playbook, PlaybookEntry, RunDefinition } from "../shared/types";
+import { assertBranchName } from "./branch-name";
 import { checkoutSnapshot, defaultBranch, exportPaths, freshRefInfo, git, resolveCommit } from "./git";
 import { loadPlaybooks, PLAYBOOKS_DIRS, type LoadOptions, type LoadResult } from "./loader";
 
@@ -88,6 +89,7 @@ export type PinnedCheckout = { repo: string; ref: string; sha: string };
 /** Git preflight for an isolated run hosted outside the repository. */
 export async function resolveExternalCheckout(request: CheckoutRequest): Promise<PinnedCheckout> {
   if (!path.isAbsolute(request.repo)) throw new Error("repo must be an absolute path to a local Git checkout on the daemon.");
+  assertBranchName(request.baseRef, "baseRef");
   const root = await git(request.repo, ["rev-parse", "--show-toplevel"]).catch(() => null);
   if (!root?.trim()) throw new Error(`repo "${request.repo}" is not a readable Git checkout on the daemon.`);
   const repo = await realpath(root.trim());

@@ -175,14 +175,14 @@ describe("start_playbook and isolation: worktree", () => {
     await reloaded.close();
   });
 
-  it("refuses an invalid external base before creating a manager in either entry point", async () => {
+  it.each(["missing", "HEAD~0"])("refuses invalid external base %s before creating a manager in either entry point", async (baseRef) => {
     const { call, dir, managers, runtime } = await setup();
     const { repo } = await externalRepo(dir);
-    const input = { repo, baseRef: "missing" };
+    const input = { repo, baseRef };
     const validator = validateTool(runtime);
     const preview = await validator.execute(validator.input.parse({ ...input, playbookId: "iso" }), { agent: { cwd: dir, workspaceId: "ws-user" } } as never);
     const started = await call("agent", "ws-user", { ...input, playbook: "iso" });
-    for (const result of [preview, started]) expect(result).toMatchObject({ isError: true, text: expect.stringMatching(/baseRef "missing"/) });
+    for (const result of [preview, started]) expect(result).toMatchObject({ isError: true, text: expect.stringContaining(`baseRef "${baseRef}"`) });
     expect(managers).toHaveLength(0);
   });
 
