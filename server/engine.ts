@@ -227,6 +227,7 @@ function createRun(input: NewRunInput, inputs: Record<string, VarValue>, kind: "
     archivedAt: null,
     seenAt: null,
     pausedAt: null,
+    providerSafetyStop: null,
     rateHold: null,
     waitedMs: 0,
     waitingSince: null,
@@ -1080,6 +1081,7 @@ export function startAfterTask(run: Run, taskId: string, now: string): Effects {
   if (status !== "pending") throw new EngineError(`after-task "${taskId}" is ${status}; it runs once`);
   // A pause left on the ended run must not hold the task a human starts now.
   run.pausedAt = null;
+  run.providerSafetyStop = null;
   const fx = effects();
   const ready = launchTask(run, taskId, now);
   fx.notes.push(afterNote(run, [taskId], ready));
@@ -1752,6 +1754,7 @@ export function decideGate(run: Run, ref: string, decision: GateDecision): { gat
 export function cancelRun(run: Run, reason: string, now: string): Effects {
   const fx = effects();
   run.pausedAt = null;
+  run.providerSafetyStop = null;
   if (!isTerminal(run.status)) {
     finish(run, "canceled", reason, now, fx);
     skipAutoTasks(run, "the run was canceled", now, true);
@@ -1804,6 +1807,7 @@ export function restartRun(run: Run, stepId: string, input: { comment: string | 
   run.failure = null;
   run.outputs = null;
   run.pausedAt = null;
+  run.providerSafetyStop = null;
   run.archivedAt = null;
   run.workspaceArchive = null;
   run.seenAt = null;
@@ -1820,6 +1824,7 @@ export function restartRun(run: Run, stepId: string, input: { comment: string | 
 export function failRun(run: Run, reason: string, now: string): Effects {
   const fx = effects();
   run.pausedAt = null;
+  run.providerSafetyStop = null;
   if (!isTerminal(run.status)) {
     finish(run, "failed", reason, now, fx);
     skipAutoTasks(run, reason, now);
@@ -1845,11 +1850,13 @@ export function failCompletedRun(run: Run, reason: string, now: string): boolean
  * already running finish their turn; their reports wait in the inbox. Returns false if it
  * was already paused.
  */
-export function pauseRun(run: Run, now: string): boolean {
+export function pauseRun(run: Run, now: string, safetyStop: Run["providerSafetyStop"] = null): boolean {
   if (!isActive(run)) throw new EngineError(`run ${run.id} is ${run.status}; only an active run can be paused`);
-  if (isPaused(run)) return false;
-  run.pausedAt = now;
-  log(run, now, "run_paused", null, "paused by a human");
+  if (isPaused(run) && (!safetyStop || run.providerSafetyStop)) return false;
+  run.pausedAt ??= now;
+  run.providerSafetyStop = safetyStop;
+  log(run, now, "run_paused", safetyStop?.stepId ?? null,
+    safetyStop ? `provider safety stop for agent ${safetyStop.agentId}; operator review required` : "paused by a human");
   return true;
 }
 
@@ -1911,9 +1918,11 @@ export function dismissFinding(run: Run, entry: Omit<DismissedFinding, "at">, no
 export function resumeRun(run: Run, now: string): boolean {
   if (!isPaused(run)) {
     run.pausedAt = null;
+    run.providerSafetyStop = null;
     return false;
   }
   run.pausedAt = null;
+  run.providerSafetyStop = null;
   log(run, now, "run_resumed", null, "resumed by a human");
   return true;
 }
