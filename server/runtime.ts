@@ -615,10 +615,15 @@ function isProviderSafetyDiagnostic(message: string): boolean {
   return /^(?:\[System Error\]\s*)?This content was flagged for possible cybersecurity risk\./i.test(message.trim());
 }
 
-/** Recognize the provider diagnostic only in a system error from the latest turn. */
+/** Recognize the latest turn’s system error or the provider’s prefixed timeline notice. */
 function hasProviderSafetyStop(entries: ReadonlyArray<{ item?: Record<string, unknown> }>): boolean {
   for (const { item } of [...entries].reverse()) {
     if (item?.type === "user_message") break;
+    if (item?.type === "assistant_message") {
+      const text = typeof item.text === "string" ? item.text.trim() : "";
+      if (text.startsWith("[System Error] ") && isProviderSafetyDiagnostic(text)) return true;
+      continue;
+    }
     if (item?.type !== "error" && item?.type !== "system_error") continue;
     if (isProviderSafetyDiagnostic(failureText([{ item }]))) return true;
   }

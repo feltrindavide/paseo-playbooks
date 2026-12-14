@@ -421,6 +421,14 @@ describe("provider safety stops", () => {
     expect(f.sent[0]?.text).toContain("The provider interrupted the previous manager turn");
   });
 
+  it("recognizes the prefixed manager safety notice recorded as assistant text", async () => {
+    const f = await setup();
+    f.setEntries([{ item: { type: "assistant_message", text: `[System Error] ${diagnostic}` } }]);
+    await f.runtime.onTurnEnded("m", "completed");
+    expect(f.store.get("run_x")!.providerSafetyStop).toEqual({ agentId: "m", stepId: null });
+    expect(f.sent).toEqual([]);
+  });
+
   it("records the interrupted step and suppresses the report reminder", async () => {
     const f = await setup();
     f.setEntries([{ item: { type: "error", message: diagnostic } }]);
@@ -440,7 +448,7 @@ describe("provider safety stops", () => {
     f.setEntries([
       { item: { type: "error", message: diagnostic } },
       { item: { type: "user_message", text: "Review the run status" } },
-      { item: { type: "assistant_message", text: diagnostic } },
+      { item: { type: "assistant_message", text: `The previous turn said: [System Error] ${diagnostic}` } },
     ]);
     await f.runtime.onTurnEnded("m", "completed");
     expect(f.store.get("run_x")!.pausedAt).toBeNull();

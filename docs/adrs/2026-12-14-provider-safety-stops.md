@@ -10,7 +10,7 @@ A provider safety stop can end a manager or step turn without a report. Normal w
 
 ## Decision
 
-When the current turn contains a recognized provider safety diagnostic in the turn failure or a system error, persist the affected agent and step on the run and use the existing draining pause. Keep the attempt, reports, inbox, and gates. Display the reason in the run panel and get_run. An operator resumes through the existing run action after reviewing the timeline and outstanding findings. Quota fallback does not handle safety stops.
+When the current turn contains a recognized provider safety diagnostic in the turn failure, a system error, or a provider notice prefixed with `[System Error]`, persist the affected agent and step on the run and use the existing draining pause. Keep the attempt, reports, inbox, and gates. Display the reason in the run panel and get_run. An operator resumes through the existing run action after reviewing the timeline and outstanding findings. Quota fallback does not handle safety stops.
 
 ## Consequences
 
