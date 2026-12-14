@@ -9,7 +9,6 @@ import { resolveStartConditions, runStartCheck, type CheckResult } from "./start
 import { runInWorkspace, workspaceScriptFile } from "./workspace-exec";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import path from "node:path";
-import { setInterval as setNodeInterval } from "node:timers";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 
@@ -734,7 +733,7 @@ export class Runtime {
   private readonly launchShutdown = new AbortController();
   private readonly launchJobs = new Map<string, LaunchJob>();
   private loadingLaunchJobs?: Promise<void>;
-  private deferredTimer: ReturnType<typeof setNodeInterval> | null = null;
+  private deferredTimer: ReturnType<typeof setInterval> | null = null;
   private checkingDeferred: Promise<void> | null = null;
   private readonly launchJobChanges = new Map<string, Promise<unknown>>();
   private readonly runningLaunchJobs = new Map<string, Promise<StartedWorkspace>>();
@@ -930,7 +929,7 @@ export class Runtime {
     if (!this.reconciled) {
       this.reconciledRuns = this.reconcileManagerSubscriptions().then(() => this.reconcileRuns()).catch((error) => console.error("[playbooks] reconcile failed:", error));
       this.wakeDeferredStarts();
-      this.deferredTimer = setNodeInterval(() => this.wakeDeferredStarts(), 15_000).unref();
+      this.deferredTimer = setInterval(() => this.wakeDeferredStarts(), 15_000);
       this.reconciled = this.reconciledRuns
         .then(() => this.reconcileSweeps())
         .catch((error) => console.error("[playbooks] reconcile failed:", error))
