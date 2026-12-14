@@ -631,8 +631,8 @@ describe("start_playbook parameters", () => {
 });
 
 describe("deferred starts", () => {
-  async function queueFixture() {
-    const fixture = await setup();
+  async function queueFixture(options?: Parameters<typeof setup>[0]) {
+    const fixture = await setup(options);
     const { dir } = fixture;
     await git(dir, ["init", "-b", "main"]);
     await git(dir, ["add", ".paseo"]);
@@ -719,6 +719,32 @@ printf '%s' '{"status":"waiting","blockers":[{"ref":"pr","detail":"open"}],"stat
     expect(await restored.pendingLaunch(runId)).toMatchObject({
       status: "deferred", blockers: [{ ref: "pr", detail: "open" }],
     });
+  });
+
+  it("dismisses a terminal deferred launch and preserves the failure journal", async () => {
+    const { call, dir, runtime, store, paseo } = await queueFixture({ createFails: { value: true } });
+    const check = path.join(dir, "check");
+    await writeFile(check, `#!/bin/sh
+cat >/dev/null
+printf '%s' '{"status":"ready"}'
+`, { mode: 0o700 });
+    await writeFile(path.join(dir, "start-checks.json"), JSON.stringify({ fixture: check }));
+    const launch = await call("agent", "ws-user", {
+      playbook: "plain", after: [{ check: { name: "fixture", inputs: {} } }],
+    });
+    const runId = launch.structuredContent!.runId!;
+    await vi.waitFor(async () => expect(await runtime.overviewLaunches()).toContainEqual(
+      expect.objectContaining({ runId, dismissible: true, error: "pod did not start" }),
+    ));
+    await Promise.all([runtime.dismissLaunch(runId), runtime.dismissLaunch(runId)]);
+    expect(await runtime.overviewLaunches()).toEqual([]);
+    await runtime.dispose();
+
+    const restored = new Runtime(store, { autoStartAgents: false, debounceMs: 0 });
+    runtimes.push(restored);
+    await restored.attach(paseo as never);
+    expect(await restored.overviewLaunches()).toEqual([]);
+    expect(await restored.pendingLaunch(runId)).toMatchObject({ status: "failed", error: "pod did not start" });
   });
 
   it("blocks success prerequisites for canceled runs and admits terminal prerequisites exactly once", async () => {
