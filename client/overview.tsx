@@ -3,7 +3,7 @@ import { copyText, Icon, ScrollView, SidebarRow, useToast } from "@getpaseo/plug
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Easing, Pressable, Text, useWindowDimensions, View } from "react-native";
-import { archiveRunRpc, listPlaybooks, markRunSeenRpc } from "../shared/contracts";
+import { archiveRunRpc, dismissLaunchRpc, listPlaybooks, markRunSeenRpc } from "../shared/contracts";
 import { gateText, isWaiting, needsReview, waitsForHuman } from "../shared/gates";
 import { BringBack, DeferForm, WaitingInfo } from "./defer";
 import { PanelHeader } from "./panel-header-view";
@@ -27,6 +27,7 @@ import { RunExemptTag, RunPriorityMenu } from "./run-priority-menu";
 import { useReduceMotion } from "./graph";
 import { LABEL_WIDTH, labelLayout, ROW_HEIGHT } from "./layout";
 import { needsYouRowKey } from "./overview-row-key";
+import { RunScriptProgress } from "./script-progress";
 import { useOverview, type OverviewStore } from "./overview-store";
 import { GETTING_STARTED_URL } from "./panel";
 import { PreReleaseFlag } from "./pre-release";
@@ -1201,6 +1202,8 @@ function LaunchReservations({ theme, launches, onOpenWorkspace, onOpenAgent }: {
 }) {
   const { t } = useTranslation(messages);
   const toast = useToast();
+  const dismiss = useRpc(dismissLaunchRpc);
+  const refresh = useStoreRefresh();
   const [open, setOpen] = useState(false);
   const title = t("cards.launch.reservations", { count: launches.length });
   const row = { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 12, paddingVertical: 8 } as const;
@@ -1208,7 +1211,7 @@ function LaunchReservations({ theme, launches, onOpenWorkspace, onOpenAgent }: {
   const idColumn = { width: 110 };
   const statusColumn = { flex: 1, minWidth: 200 };
   const { fontScale } = useWindowDimensions();
-  const actionsColumn = { width: 520 * Math.max(1, fontScale) };
+  const actionsColumn = { width: 600 * Math.max(1, fontScale) };
   const tableMinWidth = playbookColumn.width + idColumn.width + statusColumn.minWidth + actionsColumn.width + row.gap * 3 + row.paddingHorizontal * 2;
   const heading = { color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "700" } as const;
   const body = { color: theme.colors.foreground, fontSize: 13 };
@@ -1233,7 +1236,7 @@ function LaunchReservations({ theme, launches, onOpenWorkspace, onOpenAgent }: {
               <Text role="columnheader" style={[heading, statusColumn]}>{t("cards.launch.status")}</Text>
               <Text role="columnheader" style={[heading, actionsColumn]}>{t("cards.launch.actions")}</Text>
             </View>
-            {launches.map(({ runId, playbook, error, waiting, workspaceId, managerAgentId }) => (
+            {launches.map(({ runId, playbook, error, waiting, workspaceId, managerAgentId, dismissible }) => (
               <View role="row" key={runId} style={{ ...row, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
                 <Text role="cell" style={[body, playbookColumn]}>{playbook}</Text>
                 <Text role="cell" selectable style={[body, idColumn]}>{runId}</Text>
@@ -1249,6 +1252,12 @@ function LaunchReservations({ theme, launches, onOpenWorkspace, onOpenAgent }: {
                   }} />
                   {workspaceId && onOpenWorkspace ? (
                     <Button theme={theme} label={t("cards.launch.openWorkspace")} onPress={() => onOpenWorkspace(workspaceId)} />
+                  ) : null}
+                  {dismissible ? (
+                    <Button theme={theme} label={t("cards.launch.dismiss")} onPress={() => {
+                      void dismiss({ runId }).then(refresh)
+                        .catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error)));
+                    }} />
                   ) : null}
                   {managerAgentId && onOpenAgent ? (
                     <Button theme={theme} label={t("cards.launch.openManager")} onPress={() => onOpenAgent(managerAgentId)} />
@@ -1595,6 +1604,7 @@ function RunRow(props: {
           {props.workspace ? ` · ${props.workspace}` : ""}
           {run.parent ? ` · ${t("cards.run.item", { key: run.parent.key, parent: run.parent.runId.replace(/^run_/, "") })}` : ""}
         </Text>
+        <RunScriptProgress theme={theme} run={run} />
       </View>
     </Pressable>
   );

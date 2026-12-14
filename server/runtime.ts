@@ -16,7 +16,7 @@ import type { AdmissionStatus, RunPriorityView, ScriptOutput, UsageReading } fro
 import type { DismissedFinding, GateWaitCondition } from "../shared/types";
 import { dismissRefusal, findingSignature, normalizeFindingFile, normalizeFindingText, normalizePr } from "./findings";
 import type { AgentSettings, AgentTarget, Attempt, DependencyBlocker, FanoutChild as FanoutChildState, PoolPass as PoolPassState, Gate, Job, Playbook, Run, RunDefinition, RunWorktree, Step, VarValue, WardenFinding } from "../shared/types";
-import { addUsage, DependencyBlockerSchema, isUnavailableHold, DEFAULT_EXHAUSTED_FOR_MS, DEFAULT_PERMISSION_POLICY, runDependencyWait, workspaceKeptUntil } from "../shared/types";
+import { addUsage, DependencyBlockerSchema, ScriptProgressSchema, type ScriptProgress, isUnavailableHold, DEFAULT_EXHAUSTED_FOR_MS, DEFAULT_PERMISSION_POLICY, runDependencyWait, workspaceKeptUntil } from "../shared/types";
 import { attemptWaitedMs, closeAttemptWait } from "../shared/wait";
 import { UsageLedger } from "./usage-ledger";
 import { type UsageRow, UsageLogWriter, USAGE_DIR } from "./usage-log";
@@ -322,6 +322,7 @@ type LaunchJob = LaunchAcknowledgment & {
   fingerprint: string;
   requestKey?: LaunchRequestKey;
   autoStart: boolean;
+  dismissedAt?: string;
 };
 type StartedWorkspace = { status: "started"; workspaceId: string; managerAgentId: string; runId: string };
 
@@ -396,16 +397,20 @@ class ScriptResultCapture {
   }
 }
 
+export interface ScriptCheckResult {
+  report: { outcome: string; summary: string; outputs: Record<string, unknown> } | "not_yet";
+  progress: ScriptProgress | null;
+}
+
 /** What a finished script check says, from its exit code and the JSON object on its last stdout line. */
 export function scriptResult(
   step: Step,
   exit: { code: number | null; signal: string | null },
   lastLine: string | null,
   stderr: string,
-): { outcome: string; summary: string; outputs: Record<string, unknown> } | "not_yet" {
-  if (exit.code === SCRIPT_NOT_YET && step.pollMs) return "not_yet";
+): ScriptCheckResult {
   const sizeError = lastLine === null ? `stdout result line exceeds the ${SCRIPT_RESULT_MAX_BYTES / 1024} KiB limit` : null;
-  let result: { outcome?: unknown; summary?: unknown; outputs?: unknown } = {};
+  let result: { outcome?: unknown; summary?: unknown; outputs?: unknown; progress?: unknown } = {};
   if (lastLine?.startsWith("{")) {
     try {
       const parsed: unknown = JSON.parse(lastLine);
@@ -414,12 +419,20 @@ export function scriptResult(
       // Not a result line: plain output.
     }
   }
+  const parsed = ScriptProgressSchema.safeParse(result.progress);
+  const progress = parsed.success ? {
+    done: Math.min(parsed.data.done, parsed.data.total),
+    total: parsed.data.total,
+    ...(parsed.data.label !== undefined ? { label: parsed.data.label.slice(0, 80) } : {}),
+  } : null;
+  // Poll checks may report progress without completing the step or committing outputs.
+  if (exit.code === SCRIPT_NOT_YET && step.pollMs) return { report: "not_yet", progress };
   const summary = typeof result.summary === "string" ? result.summary : null;
   const outputs = result.outputs && typeof result.outputs === "object" && !Array.isArray(result.outputs) ? (result.outputs as Record<string, unknown>) : {};
   if (exit.code === 0) {
-    if (sizeError) return { outcome: "failure", summary: `${step.script}: ${sizeError}`, outputs: {} };
+    if (sizeError) return { report: { outcome: "failure", summary: `${step.script}: ${sizeError}`, outputs: {} }, progress };
     const outcome = typeof result.outcome === "string" ? result.outcome : step.outcomes[0]!;
-    return { outcome, summary: summary ?? `${step.script} exited 0`, outputs };
+    return { report: { outcome, summary: summary ?? `${step.script} exited 0`, outputs }, progress };
   }
   const why =
     exit.code === SCRIPT_NOT_YET
@@ -429,7 +442,7 @@ export function scriptResult(
         : `killed by ${exit.signal ?? "a signal"}`;
   const tail = stderr.trimEnd().split("\n").at(-1)?.trim();
   const diagnostic = [why, tail, sizeError].filter(Boolean).join(": ");
-  return { outcome: "failure", summary: summary ?? `${step.script}: ${diagnostic}`, outputs: {} };
+  return { report: { outcome: "failure", summary: summary ?? `${step.script}: ${diagnostic}`, outputs: {} }, progress };
 }
 
 /**
@@ -650,6 +663,7 @@ export class Runtime {
   private readonly launchShutdown = new AbortController();
   private readonly launchJobs = new Map<string, LaunchJob>();
   private loadingLaunchJobs?: Promise<void>;
+  private readonly launchJobChanges = new Map<string, Promise<unknown>>();
   private readonly runningLaunchJobs = new Map<string, Promise<StartedWorkspace>>();
   private readonly recoveringLaunches = new Map<string, string>();
   private readonly workspaceStarts = new Map<string, number>();
@@ -4767,9 +4781,10 @@ export class Runtime {
       slot.child = null;
       // Stopped (canceled, reset by a goto, timed out): whoever stopped it owns the attempt now.
       if (this.scripts.get(attemptId) !== slot) return;
-      const result = spawnError
-        ? { outcome: "failure", summary: `${step.script}: ${spawnError}`, outputs: {} }
+      const check = spawnError
+        ? { report: { outcome: "failure", summary: `${step.script}: ${spawnError}`, outputs: {} }, progress: null }
         : scriptResult(step, exit, resultCapture.result(), stderr);
+      const result = check.report;
       live.checks.push({
         n: (attempt.checks ?? 0) + 1,
         startedAt: live.runningSince ?? nowIso(),
@@ -4784,7 +4799,7 @@ export class Runtime {
       live.trigger = null;
       live.tail = "";
       if (waker) waker.endedAt = Date.now();
-      this.onCheckEnded(runId, stepId, attemptId, result, tailOf([note, stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join("\n")), result === "not_yet" && step.dependencyWait ? dependencyBlockers(stdout) : null).catch((error: unknown) => console.error(`[playbooks] script check of "${stepId}" failed:`, error));
+      this.onCheckEnded(runId, stepId, attemptId, check, tailOf([note, stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join("\n")), result === "not_yet" && step.dependencyWait ? dependencyBlockers(stdout) : null).catch((error: unknown) => console.error(`[playbooks] script check of "${stepId}" failed:`, error));
     };
     try {
       // An isolated run's scripts run in its worktree; one the worktree's commit lacks (uncommitted in the workspace) runs from the workspace.
@@ -4838,7 +4853,7 @@ export class Runtime {
     runId: string,
     stepId: string,
     attemptId: string,
-    result: ReturnType<typeof scriptResult>,
+    { report: result, progress }: ScriptCheckResult,
     output: string,
     blockers: DependencyBlocker[] | null = null,
   ): Promise<void> {
@@ -4853,6 +4868,7 @@ export class Runtime {
       attempt.checks += 1;
       attempt.nextCheckAt = nextAt;
       attempt.lastMessage = output || null;
+      if (progress) attempt.progress = progress;
       // A "not yet" of a dependency wait that names blockers: the step shows as waiting, on them. No blocker named (or any other result) = not waiting.
       const at = nowIso();
       if (blockers && blockers.length > 0) attempt.dependencyWait = { since: attempt.dependencyWait?.since ?? at, checkedAt: at, blockers };
@@ -7893,6 +7909,40 @@ export class Runtime {
     return { runId, workspaceId, status, ...(error ? { error } : {}), ...(managerAgentId ? { managerAgentId } : {}) };
   }
 
+  private changeLaunchJob<T>(runId: string, change: () => Promise<T>): Promise<T> {
+    const next = (this.launchJobChanges.get(runId) ?? Promise.resolve()).catch(() => undefined).then(change);
+    this.launchJobChanges.set(runId, next);
+    return next.finally(() => {
+      if (this.launchJobChanges.get(runId) === next) this.launchJobChanges.delete(runId);
+    });
+  }
+
+  private async reconcileArchivedLaunchManager(runId: string, managerAgentId: string, archivedAt: string): Promise<void> {
+    await this.changeLaunchJob(runId, async () => {
+      const job = this.launchJobs.get(runId);
+      if (job?.status !== "manager-started" || job.managerAgentId !== managerAgentId ||
+          this.store.get(runId) || this.runningLaunchJobs.has(runId) ||
+          (job.workspaceId && (this.workspaceStarts.has(job.workspaceId) || this.recoveringLaunches.has(job.workspaceId)))) return;
+      await this.saveLaunchJob({ ...job, status: "failed", error: `Manager ${managerAgentId} was archived at ${archivedAt} before the run was saved.` });
+      if (job.workspaceId) {
+        const reservation = this.reservations.get(job.workspaceId)?.find((item) => item.runId === runId);
+        if (reservation) this.dropReservation(job.workspaceId, reservation);
+      }
+    });
+  }
+
+  async dismissLaunch(runId: string): Promise<void> {
+    await this.loadLaunchJobs();
+    await this.changeLaunchJob(runId, async () => {
+      const job = this.launchJobs.get(runId);
+      if (job?.status !== "failed" || this.store.get(runId) || this.runningLaunchJobs.has(runId) ||
+          (job.workspaceId && (this.workspaceStarts.has(job.workspaceId) || this.recoveringLaunches.has(job.workspaceId)))) {
+        throw new UserError("Only a terminal launch reservation can be dismissed.");
+      }
+      if (!job.dismissedAt) await this.saveLaunchJob({ ...job, dismissedAt: nowIso() });
+    });
+  }
+
   async overviewLaunches() {
     await this.loadLaunchJobs();
     const launches = new Map<string, { reservation: Pick<Reservation, "runId" | "playbook" | "projectId">; workspaceId: string | null; managerAgentId?: string; error?: string }>();
@@ -7908,8 +7958,13 @@ export class Runtime {
       launches.set(job.runId, { reservation: job.reservation, workspaceId: job.workspaceId, managerAgentId: job.managerAgentId ?? launches.get(job.runId)?.managerAgentId, error: job.error });
     }
     const pending = await Promise.all([...launches.values()].filter(({ reservation }) => !this.store.get(reservation.runId)).map(async ({ reservation, workspaceId, managerAgentId, error }) => {
-      const current = managerAgentId ? await this.api().agents.ref(managerAgentId).refresh().catch(() => null) : null;
-      const waiting = Boolean(current?.agent.pendingPermissions?.length || current?.agent.attentionReason === "permission");
+      const job = this.launchJobs.get(reservation.runId);
+      const current = managerAgentId && job?.status !== "failed" ? await this.api().agents.ref(managerAgentId).refresh().catch(() => null) : null;
+      if (managerAgentId && current?.agent.archivedAt) {
+        await this.reconcileArchivedLaunchManager(reservation.runId, managerAgentId, current.agent.archivedAt);
+      }
+      const latest = this.launchJobs.get(reservation.runId);
+      const waiting = !current?.agent.archivedAt && Boolean(current?.agent.pendingPermissions?.length || current?.agent.attentionReason === "permission");
       return {
         runId: reservation.runId,
         playbook: reservation.playbook.title,
@@ -7917,16 +7972,22 @@ export class Runtime {
         workspaceId,
         managerAgentId: managerAgentId ?? null,
         waiting,
-        error: error ?? null,
+        error: latest?.error ?? error ?? null,
+        dismissible: latest?.status === "failed",
       };
     }));
-    return pending.filter(({ runId }) => !this.store.get(runId));
+    return pending.filter(({ runId }) => !this.store.get(runId) && !this.launchJobs.get(runId)?.dismissedAt);
   }
 
   async pendingLaunch(runId: string): Promise<LaunchAcknowledgment | undefined> {
     await this.loadLaunchJobs();
     const job = this.launchJobs.get(runId);
-    return job && !this.store.get(runId) ? this.launchJobSummary(job) : undefined;
+    if (!job || this.store.get(runId)) return;
+    if (job.status === "manager-started" && job.managerAgentId) {
+      const manager = await this.api().agents.ref(job.managerAgentId).refresh().catch(() => null);
+      if (manager?.agent.archivedAt) await this.reconcileArchivedLaunchManager(runId, job.managerAgentId, manager.agent.archivedAt);
+    }
+    return this.store.get(runId) ? undefined : this.launchJobSummary(this.launchJobs.get(runId) ?? job);
   }
 
   async launchForRequest(request: LaunchRequestKey): Promise<LaunchAcknowledgment | undefined> {
@@ -8090,9 +8151,45 @@ export class Runtime {
     for (const name of names) {
       if (!/^run_[a-f0-9]{6}\.json$/.test(name)) continue;
       const pending = await this.pendingKickoff(fingerprint, name.slice(0, -5));
-      if (pending && (workspaceId === undefined || pending.workspaceId === workspaceId)) return pending;
+      if (!pending) continue;
+      if (workspaceId !== undefined) {
+        if (pending.workspaceId === workspaceId) return pending;
+        continue;
+      }
+      if (!await this.isOrphanedKickoff(pending).catch(() => false)) return pending;
+      await rm(this.kickoffFile(fingerprint, pending.runId), { force: true });
     }
     return null;
+  }
+
+  private async isOrphanedKickoff({ runId, workspaceId }: PendingKickoff): Promise<boolean> {
+    const hasLocalLaunch = () => this.store.get(runId) || this.isReservedRun(runId) ||
+      this.launchJobs.has(runId) || this.workspaceStarts.has(workspaceId) ||
+      this.recoveringLaunches.has(workspaceId) ||
+      [...this.startsInFlight.values()].some((start) => start.runId === runId);
+    if (hasLocalLaunch() || await this.lookupWorkspace(workspaceId)) return false;
+
+    // A persisted job may still be restored, even if it is absent from the in-memory index.
+    const job = await stat(path.join(this.launchJobsDir, `${runId}.json`)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (job) return false;
+
+    // A manager can outlive a workspace listing or have been moved. Include background
+    // agents and require every page to succeed before treating the receipt as orphaned.
+    let cursor: string | undefined;
+    do {
+      const listed = await this.api().agents.list({
+        includeBackground: true,
+        page: { limit: 100, ...(cursor ? { cursor } : {}) },
+      });
+      if (listed.entries.some(({ agent }) => !agent.archivedAt &&
+        (agent.workspaceId === workspaceId || agent.labels?.[LAUNCH_RECOVERY_LABEL] === runId))) return false;
+      cursor = listed.pageInfo.nextCursor ?? undefined;
+    } while (cursor);
+
+    return !hasLocalLaunch();
   }
 
   private async pendingKickoff(fingerprint: string, runId: string): Promise<PendingKickoff | null> {
