@@ -118,10 +118,14 @@ describe("start_playbook and isolation: worktree", () => {
     const retry = (args: typeof input) => call("agent", "ws-user", args, reader);
     const mismatch = await retry({ ...input, inputs: { n: "changed" } });
     expect(mismatch).toMatchObject({ isError: true, text: expect.stringMatching(/request_id/) });
-    const [first, second] = await Promise.all([retry(input), retry(input)]);
-    expect(first?.structuredContent).toMatchObject({ workspaceId: "ws-user", managerAgentId: "mgr-1", runId: expect.any(String) });
-    if (!loseManagerReply) expect(first?.structuredContent).toMatchObject({ runId: original.structuredContent!.runId, reused: true });
-    expect(second?.structuredContent).toMatchObject({ runId: first?.structuredContent?.runId, managerAgentId: "mgr-1", reused: true, reason: "request_id" });
+    const results = await Promise.all([retry(input), retry(input)]);
+    const runId = results[0]!.structuredContent?.runId;
+    expect(runId).toBeTruthy();
+    for (const result of results) expect(result.structuredContent).toMatchObject({ runId, workspaceId: "ws-user", managerAgentId: "mgr-1" });
+    const reused = results.filter((result) => result.structuredContent?.reused);
+    expect(reused).toHaveLength(loseManagerReply ? 1 : 2);
+    for (const result of reused) expect(result.structuredContent?.reason).toBe("request_id");
+    if (!loseManagerReply) expect(runId).toBe(original.structuredContent!.runId);
     expect(reloaded.list()).toHaveLength(1);
     expect(managers).toHaveLength(1);
   });
