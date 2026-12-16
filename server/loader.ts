@@ -388,6 +388,7 @@ type MovedField = keyof typeof MOVED_FIELDS;
 const STEP_DESCRIPTION_MAX = 2000;
 
 const RawStepSchema = z.object({
+    skills: z.never({ error: "skills belongs in defaults/main.yaml or role.yaml" }).optional(),
     id: z.string(),
     /** Full name (details panel, graph); on a playbook step, the block's frame. Default: the id, capitalised. */
     title: z.string().min(1).optional(),
@@ -496,7 +497,7 @@ const RawWorkspaceSchema = z
     /** Archive the run's own Paseo workspace (with its agents) when the run is archived, if nothing is lost. Default true. */
     archive_with_run: z.boolean().optional(),
     /** Archive the workspace of a run that completed or was canceled this long after it ended (a duration such as 6h), or `never`. Default 6h. */
-    /** Title of the workspace a run creates for itself: text with `{input}` placeholders filled from the run's inputs, e.g. `Ship {ticket}`. Without it: `<playbook title>: <first input>`. */
+    /** Title of the workspace a run creates for itself: text with `{input}` placeholders filled from the run's inputs, e.g. `Ship {ticket}`. The default uses the playbook title and a headline from the inputs. */
     title: z.string().min(1).optional(),
     /** Origin branch used to create an ordinary run workspace. */
     base: z.string().refine((value) => value.startsWith("origin/") && branchNameProblem(value.slice("origin/".length)) === null, {
@@ -570,9 +571,9 @@ type RawIsolation = z.infer<typeof RawIsolationSchema>;
 
 /** `manager.mode` / `manager.lifecycle`: the value, or the message that refuses it. */
 function parseManagerMode(value: string): string {
-  if (value === "always_on" || value === "none") return value;
+  if (value === "caller" || value === "dedicated" || value === "always_on" || value === "none") return value;
   if (value === "on_demand") return "`on_demand` is not supported yet (planned; use `always_on` or `none`)";
-  return `"${value}" is not a manager mode: use \`always_on\` (default) or \`none\``;
+  return `"${value}" is not a manager mode: use \`caller\` (default), \`dedicated\`, \`always_on\` or \`none\``;
 }
 
 /** A playbook's isolation over the defaults': the playbook's own fields win, field by field. */
@@ -910,6 +911,7 @@ const RawGroupSchema = z
   .strict();
 
 const RawPlaybookSchema = z.object({
+    skills: z.never({ error: "skills belongs in defaults/main.yaml or role.yaml" }).optional(),
     title: z.string().optional(),
     description: z.string().optional(),
     /** Left out of the panel's list: for playbooks only meant as sub-playbooks or after-tasks. */
@@ -924,7 +926,7 @@ const RawPlaybookSchema = z.object({
         compact: ManagerCompactSchema.optional(),
         /** The watchdog for a reported step the manager has not acted on. */
         nudge: RawManagerNudgeSchema.optional(),
-        /** `always_on` (default): a Playbook Manager agent drives the run. `none`: no manager, the plugin drives it. */
+        /** `caller` (default) or `dedicated`: a Playbook Manager agent drives the run. `none`: no manager, the plugin drives it. */
         mode: z.string().optional(),
       })
       .strict()
@@ -979,13 +981,24 @@ const RawPlaybookSchema = z.object({
     after: z.array(RawAfterSchema).optional(),
   });
 
+const RawSkillsSchema = z.object({
+  /** Inherit ambient provider skills. False restricts the role to listed names. */
+  inherit: z.boolean().optional(),
+  /** Additional skill names usable by this role. */
+  allow: z.array(z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/)).optional(),
+}).strict();
+
 const RawRoleSchema = z.object({
+    /** Role-specific skill policy. */
+    skills: RawSkillsSchema.optional(),
     title: z.string().optional(),
     readonly: z.boolean().default(false),
     agent: RawAgentSchema.optional(),
   });
 
 const RawDefaultsSchema = z.object({
+    /** Default skill policy for step and gate roles. */
+    skills: RawSkillsSchema.optional(),
     /** Named agent settings roles, steps and playbooks reference with `agent: { tier: <name> }`. */
     tiers: z.record(z.string(), RawTierSchema).optional(),
     agent: RawAgentSchema.optional(),
@@ -1157,7 +1170,7 @@ interface RoleLoad {
   errors: string[];
 }
 
-async function loadRole(root: string, relDir: string, id: string, tiers: Tiers): Promise<RoleLoad> {
+async function loadRole(root: string, relDir: string, id: string, tiers: Tiers, policy?: RawDefaults["skills"]): Promise<RoleLoad> {
   const rel = `${relDir}/roles/${id}`;
   if (!ID.test(id)) return { role: null, errors: [`role "${id}": invalid name (lowercase letters, digits, - and _)`] };
   const raw = await readYaml(path.join(root, "roles", id, "role.yaml"), `${rel}/role.yaml`);
@@ -1175,6 +1188,9 @@ async function loadRole(root: string, relDir: string, id: string, tiers: Tiers):
     role: {
       id,
       title: parsed.data.title ?? id,
+      ...((parsed.data.skills?.inherit ?? policy?.inherit ?? true) ? {} : {
+        allowedSkills: [...new Set([...(policy?.allow ?? []), ...(parsed.data.skills?.allow ?? [])])],
+      }),
       readonly: parsed.data.readonly,
       instructions: instructions.trim(),
       agent: agent ?? {},
@@ -1724,7 +1740,7 @@ async function loadRepo(repo: string, root: string, relDir: string, names: strin
   const defaultsErrors = [...mainErrors, ...managerErrors];
   const roleCache = new Map<string, Promise<RoleLoad>>();
   const role = (id: string) => {
-    if (!roleCache.has(id)) roleCache.set(id, loadRole(root, relDir, id, defaults.tiers ?? {}));
+    if (!roleCache.has(id)) roleCache.set(id, loadRole(root, relDir, id, defaults.tiers ?? {}, defaults.skills));
     return roleCache.get(id)!;
   };
   const loads = new Map<string, Promise<Loaded>>();
